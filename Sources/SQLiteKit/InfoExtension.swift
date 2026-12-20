@@ -10,16 +10,15 @@ import SQLite3
 #else
 import CSQLite
 #endif
-import Foundation
 public extension SQLiteDatabase {
     /// Returns metadata for a column in a table.
-    func info(table: String, column: String) throws -> ColumnInfo? {
-        let sql = "SELECT cid, name, type, [notnull], dflt_value FROM pragma_table_xinfo('\(table)') where name = '\(column)'"
-        guard let stmt = prepareRaw(query: sql) else {
+    func info(table: String, column: String) throws(SQLiteError) -> ColumnInfo? {
+        let sql = "SELECT cid, name, type, [notnull], dflt_value, hidden FROM pragma_table_xinfo(?) WHERE name = ?"
+        guard let stmt = try bind(query: sql, parameters: [.text(table), .text(column)]) else {
             throw lastError()
         }
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
+        guard try step(stmt) else {
             return nil
         }
         let cid = getInt(statement: stmt, at: 0)
@@ -27,26 +26,15 @@ public extension SQLiteDatabase {
         let type = getString(statement: stmt, at: 2) ?? ""
         let notNull = getInt(statement: stmt, at: 3) != 0
         let defaultValue = getString(statement: stmt, at: 4)
-        return ColumnInfo(cid: Int(cid), name: name, type: type, notNull: notNull, defaultValue: defaultValue)
+        return ColumnInfo(cid: Int(cid), name: name, type: type, notNull: notNull, defaultValue: defaultValue, hidden: getInt(statement: stmt, at: 5))
     }
     /// Returns primary key metadata for a table.
     ///
     /// - Important: The current implementation queries SQLite table metadata and
     ///   is intended to use the supplied table name.
-    func primaryKey(table: String) throws -> PrimaryKeyInfo? {
-        let sql = "select json_group_array(name) from pragma_table_info('\(table)') where pk > 0 order by pk"
-        guard let stmt = prepareRaw(query: sql) else {
-            throw lastError()
-        }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            return nil
-        }
-        let _columns = getString(statement: stmt, at: 0) ?? ""
-        let decoder = JSONDecoder()
-        
-        let columns = try? decoder.decode(Array<String>.self, from: Data(_columns.utf8))
-        return PrimaryKeyInfo(columns: columns ?? [])
+    func primaryKey(table: String) throws(SQLiteError) -> PrimaryKeyInfo? {
+        let sql = "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk"
+        return PrimaryKeyInfo(columns: try stringColumn(query: sql, parameters: [.text(table)]))
     }
     /// Returns metadata for an index on a table.
     ///
@@ -55,73 +43,34 @@ public extension SQLiteDatabase {
     ///   - index: The index name.
     ///   - origin: SQLite's index origin filter, such as `c` for created indexes
     ///     or `u` for unique constraints.
-    func info(table: String, index: String, origin: String = "c") throws -> IndexInfo? {
-        let sql1 = "select [unique] from pragma_index_list('\(table)') where origin = '\(origin)' and name = '\(index)'"
-        guard let stmt1 = prepareRaw(query: sql1) else {
+    func info(table: String, index: String, origin: String = "c") throws(SQLiteError) -> IndexInfo? {
+        let sql1 = "SELECT [unique] FROM pragma_index_list(?) WHERE origin = ? AND name = ?"
+        guard let stmt1 = try bind(query: sql1, parameters: [.text(table), .text(origin), .text(index)]) else {
             throw lastError()
         }
         defer { sqlite3_finalize(stmt1) }
-        guard sqlite3_step(stmt1) == SQLITE_ROW else {
+        guard try step(stmt1) else {
             return nil
         }
         let unique = getInt(statement: stmt1, at: 0) != 0
-        let sql = "select json_group_array(name) from pragma_index_xinfo('\(index)') order by seqno;"
-        guard let stmt = prepareRaw(query: sql) else {
-            throw lastError()
-        }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            return nil
-        }
-        let _columns = getString(statement: stmt, at: 0) ?? ""
-        let decoder = JSONDecoder()
-        var columns = try? decoder.decode(Array<String?>.self, from: Data(_columns.utf8))
-        columns = columns?.filter { $0 != nil && $0 != "" }
-        return IndexInfo(columns: columns?.map { $0! } ?? [], unique: unique)
+        let sql = "SELECT name FROM pragma_index_xinfo(?) ORDER BY seqno"
+        let columns = try stringColumn(query: sql, parameters: [.text(index)]).filter { !$0.isEmpty }
+        return IndexInfo(columns: columns, unique: unique)
     }
     /// Returns metadata for a foreign key that matches the supplied relationship.
-    func info(table: String, foreignKey: [String], references: String, on: [String]) throws -> ForeignKeyInfo? {
-        let encoder = JSONEncoder()
-        let _fromList = (try? encoder.encode(foreignKey)) ?? Data("[]".utf8)
-        let _toList = (try? encoder.encode(on)) ?? Data("[]".utf8)
-        let fromList = String(data: _fromList, encoding: .utf8) ?? "[]"
-        let toList = String(data: _toList, encoding: .utf8) ?? "[]"
-        let sql = "select * from (select id, [table], json_group_array([from]) [from], json_group_array([to]) [to], on_update, on_delete, [match] from pragma_foreign_key_list('\(table)') group by id order by seq) where [table] = '\(references)' and [from] = '\(fromList)' and [to] = '\(toList)'"
-        guard let stmt = prepareRaw(query: sql) else {
-            throw lastError()
+    func info(table: String, foreignKey: [String], references: String, on: [String]) throws(SQLiteError) -> ForeignKeyInfo? {
+        try foreignKeys(table: table).first {
+            $0.table == references && $0.from == foreignKey && $0.to == on
         }
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
-            return nil
-        }
-        let id = getInt(statement: stmt, at: 0)
-        let table = getString(statement: stmt, at: 1) ?? ""
-        let _from = getString(statement: stmt, at: 2) ?? ""
-        let _to = getString(statement: stmt, at: 3) ?? ""
-        let onUpdate = getString(statement: stmt, at: 4) ?? ""
-        let onDelete = getString(statement: stmt, at: 5) ?? ""
-        let match = getString(statement: stmt, at: 6) ?? ""
-        let jsonDecoder = JSONDecoder()
-        let from: [String] = (try? jsonDecoder.decode([String].self, from: Data(_from.utf8))) ?? []
-        let to: [String] = (try? jsonDecoder.decode([String].self, from: Data(_to.utf8))) ?? []
-        return ForeignKeyInfo(
-            id: Int(id),
-            table: table,
-            from: from,
-            to: to,
-            onUpdate: onUpdate,
-            onDelete: onDelete,
-            match: match
-        )
     }
     /// Returns metadata for a view.
-    func info(view: String) throws -> ViewInfo? {
-        let sql = "select name, sql from sqlite_schema where type='view' and name='\(view)';"
-        guard let stmt = prepareRaw(query: sql) else {
+    func info(view: String) throws(SQLiteError) -> ViewInfo? {
+        let sql = "SELECT name, sql FROM sqlite_schema WHERE type='view' AND name=?"
+        guard let stmt = try bind(query: sql, parameters: [.text(view)]) else {
             throw lastError()
         }
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
+        guard try step(stmt) else {
             return nil
         }
         let name = getString(statement: stmt, at: 0) ?? ""
@@ -129,13 +78,13 @@ public extension SQLiteDatabase {
         return ViewInfo(name: name, sql: sqlString)
     }
     /// Returns metadata for a trigger.
-    func info(trigger: String) throws -> TriggerInfo? {
-        let sql = "select name, sql from sqlite_schema where type='trigger' and name='\(trigger)';"
-        guard let stmt = prepareRaw(query: sql) else {
+    func info(trigger: String) throws(SQLiteError) -> TriggerInfo? {
+        let sql = "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND name=?"
+        guard let stmt = try bind(query: sql, parameters: [.text(trigger)]) else {
             throw lastError()
         }
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_step(stmt) == SQLITE_ROW else {
+        guard try step(stmt) else {
             return nil
         }
         let name = getString(statement: stmt, at: 0) ?? ""

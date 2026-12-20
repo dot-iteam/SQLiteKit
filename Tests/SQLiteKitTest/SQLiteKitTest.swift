@@ -361,3 +361,100 @@ private struct InsertUserMapper: QueryMapper {
     #expect(second > first)
     #expect(third > second)
 }
+
+@Test func metadataPreservesCompositeConstraintOrder() async throws {
+    try await withMemoryDatabase { database in
+        try await database.execute {
+            "CREATE TABLE parent(a TEXT, b TEXT, PRIMARY KEY(b, a));"
+            "CREATE TABLE child(x TEXT, y TEXT, FOREIGN KEY(x, y) REFERENCES parent(b, a), CHECK (length(x || ')') > 0));"
+            "CREATE UNIQUE INDEX child_pair ON child(y, x);"
+        }
+        #expect(try await database.primaryKey(table: "parent")?.columns == ["b", "a"])
+        #expect(try await database.info(table: "child", index: "child_pair")?.columns == ["y", "x"])
+        let relationship = try await database.info(table: "child", foreignKey: ["x", "y"], references: "parent", on: ["b", "a"])
+        #expect(relationship?.from == ["x", "y"])
+        #expect(relationship?.to == ["b", "a"])
+        #expect(try await database.checkExpressions(table: "child") == ["length(x || ')') > 0"])
+    }
+}
+
+@Test func emptyBlobRemainsDistinctFromNull() async throws {
+    try await withMemoryDatabase { database in
+        let result = try await #require(database.result(parepared: PreparedStatement(
+            query: "SELECT ?, NULL",
+            parameters: [.blob(Data())]
+        )))
+        #expect(result.records[0][0] as? Data == Data())
+        #expect(result.records[0][1] as? Data == nil)
+    }
+}
+
+@Test func preparedAndMapperErrorsAreReportedAndCachedStatementsRecover() async throws {
+    try await withMemoryDatabase { database in
+        try await database.execute(query: "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, score REAL);")
+        await database.precompile(name: "insert", query: "INSERT INTO users VALUES (?, ?, ?)")
+        let first = try await database.result(precompiled: "insert", parameters: [.integer(1), .text("A\0B"), .real(1)])
+        #expect(first?.affected == 1)
+        await #expect(throws: SQLiteError.self) {
+            _ = try await database.result(precompiled: "insert", parameters: [.integer(1), .text("duplicate"), .real(2)])
+        }
+        await #expect(throws: SQLiteError.self) {
+            _ = try await database.result(precompiled: "insert", parameters: [.integer(2), .text("extra"), .real(2), .int(3)])
+        }
+        let recovered = try await database.result(precompiled: "insert", parameters: [.integer(2), .text("recovered"), .real(2)])
+        #expect(recovered?.affected == 1)
+        await #expect(throws: SQLiteError.self) {
+            _ = try await database.result(mapper: InsertUserMapper(id: 2, name: "duplicate", score: 2, precompilation: .none))
+        }
+        let result = try await #require(database.result(parepared: PreparedStatement(query: "SELECT name FROM users ORDER BY id")))
+        #expect(result.records[0][0] as? String == "A\0B")
+        #expect(result.records[1][0] as? String == "recovered")
+    }
+}
+
+@Test func closeIsIdempotentAndClosedConnectionReportsErrors() async throws {
+    let database = try #require(try SQLiteDatabase(path: ":memory:"))
+    await database.precompile(name: "statement", query: "SELECT 1")
+    await database.close()
+    await database.close()
+    await #expect(throws: SQLiteError.self) {
+        try await database.execute(query: "SELECT 1")
+    }
+    #expect(try await database.result(precompiled: "statement", parameters: []) == nil)
+}
+
+@Test func failedSchemaRebuildRestoresDataAndConnection() async throws {
+    try await withMemoryDatabase { database in
+        try await database.schema {
+            Table(name: "values_table").column(name: "value", type: "INTEGER")
+        }
+        try await database.execute(query: "INSERT INTO values_table VALUES (4)")
+        await #expect(throws: SQLiteError.self) {
+            try await database.schema {
+                Table(name: "values_table").column(name: "value", type: "INTEGER")
+                    .check("value < 0")
+            }
+        }
+        let values = try await #require(database.result(parepared: PreparedStatement(query: "SELECT value FROM values_table")))
+        #expect(values.records[0][0] as? Int64 == 4)
+        #expect(try await !database.exist(table: "_values_table"))
+        #expect(try await database.checkExpressions(table: "values_table").isEmpty)
+        let pragma = try await #require(database.result(parepared: PreparedStatement(query: "PRAGMA foreign_keys")))
+        #expect(pragma.records[0][0] as? Int64 == 1)
+    }
+}
+
+@available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 1.0, *)
+@Test func concurrentSculGeneratorsProduceUniqueIdentifiers() async {
+    let identifiers = await withTaskGroup(of: Int64.self, returning: [Int64].self) { group in
+        for _ in 0..<100 {
+            group.addTask { await Scul().generate() }
+        }
+        var values: [Int64] = []
+        for await value in group { values.append(value) }
+        return values
+    }
+    #expect(identifiers.count == 100)
+    #expect(identifiers.allSatisfy { $0 > 0 })
+    #expect(Set(identifiers).count == 100)
+}

@@ -1,0 +1,4 @@
+module CPlatformPOSIX [system] {
+    header "shim.h"
+    export *
+}

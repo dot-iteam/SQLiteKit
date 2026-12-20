@@ -22,11 +22,27 @@ extension Array<String>: SQLQuery {
 public func sql(separator: String = "",_ subqueries: String...) -> some SQLQuery {
     return subqueries.joined(separator: separator)
 }
+#if hasFeature(Embedded)
+public typealias BuiltSQLQuery = [String]
+#else
+public typealias BuiltSQLQuery = any SQLQuery
+#endif
+
 /// Builds SQL text from a block of SQL fragments.
 @resultBuilder
 public struct QueryBuilder {
     /// Combines SQL fragments into ordered lines.
+    #if hasFeature(Embedded)
+    public static func buildExpression<Query: SQLQuery>(_ query: Query) -> String {
+        query.sql
+    }
+
+    public static func buildBlock(_ components: String...) -> [String] {
+        components
+    }
+    #else
     public static func buildBlock(_ components: SQLQuery...) -> Array<String> {
         components.map { $0.sql }
     }
+    #endif
 }

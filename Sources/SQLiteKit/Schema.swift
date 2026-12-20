@@ -9,11 +9,31 @@
 public protocol SchemaEntity {
     
 }
+/// A concrete schema declaration understood by the synchronizer.
+public enum SQLiteSchemaEntity: Sendable {
+    case table(Table)
+    case index(Index)
+    case view(View)
+    case trigger(Trigger)
+}
+#if hasFeature(Embedded)
+public typealias SchemaDeclaration = SQLiteSchemaEntity
+#else
+public typealias SchemaDeclaration = any SchemaEntity
+#endif
+
 /// Builds a list of schema entities.
 @resultBuilder
 public struct SchemeBuilder {
     /// Combines schema entities into an ordered list.
-    public static func buildBlock(_ components: SchemaEntity...) -> [SchemaEntity] {
+    #if hasFeature(Embedded)
+    public static func buildExpression(_ table: Table) -> SQLiteSchemaEntity { .table(table) }
+    public static func buildExpression(_ index: Index) -> SQLiteSchemaEntity { .index(index) }
+    public static func buildExpression(_ view: View) -> SQLiteSchemaEntity { .view(view) }
+    public static func buildExpression(_ trigger: Trigger) -> SQLiteSchemaEntity { .trigger(trigger) }
+    #endif
+
+    public static func buildBlock(_ components: SchemaDeclaration...) -> [SchemaDeclaration] {
         components
     }
     
@@ -61,12 +81,12 @@ public struct Table : Sendable, SchemaEntity {
         checks: [String]) -> String {
             var statements: [String] = []
             
-            statements.append(contentsOf: columns.map(\.description))
+            statements.append(contentsOf: columns.map { $0.description })
             if let pk = primaryKey {
                 statements.append(pk.description)
             }
-            statements.append(contentsOf: foreignKeys.map(\.description))
-            statements.append(contentsOf: uniqueConstraints.map(\.description))
+            statements.append(contentsOf: foreignKeys.map { $0.description })
+            statements.append(contentsOf: uniqueConstraints.map { $0.description })
             statements.append(contentsOf: checks.map { ck in "CHECK (\(ck))"})
             return "CREATE TABLE [\(name)](\(statements.joined(separator: ",")));"
     }
@@ -96,7 +116,7 @@ public struct Table : Sendable, SchemaEntity {
     /// Returns a copy of the table with a primary key constraint.
     public func primaryKey(name: String, columns: [String]) -> Self {
         var this = self
-        this.primaryKey = .init(name: name, columns: columns)
+        this.primaryKey = .init(name: name, columns: namedColumns(columns))
         return this
     }
     /// Returns a copy of the table with a foreign key constraint.
@@ -106,15 +126,21 @@ public struct Table : Sendable, SchemaEntity {
         return this
     }
     /// Returns a copy of the table with an associated index.
-    public func index(name: String, columns: [NamedColumnProtocol], unique: Bool = false) -> Self {
+    public func index(name: String, columns: [NamedColumn], unique: Bool = false) -> Self {
         var this = self
         this.indices.append(.init(name: name, table: self.name, columns: columns, unique: unique))
         return this
     }
+    #if hasFeature(Embedded)
+    /// Returns a copy of the table with an index over column-name values.
+    public func index<Column: NamedColumnProtocol>(name: String, columns: [Column], unique: Bool = false) -> Self {
+        index(name: name, columns: columns.map { NamedColumn($0) }, unique: unique)
+    }
+    #endif
     /// Returns a copy of the table with a unique constraint.
     public func unique(name: String, columns: [String]) -> Self {
         var this = self
-        this.uniqueConstraints.append(.init(name: name, columns: columns))
+        this.uniqueConstraints.append(.init(name: name, columns: namedColumns(columns)))
         return this
     }
     /// Returns a copy of the table with a `CHECK` constraint expression.
@@ -124,7 +150,7 @@ public struct Table : Sendable, SchemaEntity {
         return this
     }
     /// Returns a copy of the table with a `CHECK` constraint built from SQL fragments.
-    public func check(@QueryBuilder _ check: () -> SQLQuery) -> Table {
+    public func check(@QueryBuilder _ check: () -> BuiltSQLQuery) -> Table {
         self.check(check().sql)
     }
 }
@@ -133,12 +159,12 @@ public struct PrimaryKey: Sendable, CustomStringConvertible {
     /// The constraint name.
     public let name: String
     /// Columns included in the primary key.
-    public let columns: [NamedColumnProtocol]
+    public let columns: [NamedColumn]
     /// Optional ordering metadata.
     public var order: [String] = []
     /// SQL text for the primary key constraint.
     public var description: String {
-        "CONSTRAINT [\(name)] PRIMARY KEY (\(columns.map(\.sqlName).joined(separator: ",")))"
+        "CONSTRAINT [\(name)] PRIMARY KEY (\(columns.map { $0.sqlName }.joined(separator: ",")))"
     }
     /// Returns a copy with ordering metadata.
     public func order(_ order: String...) -> Self {
@@ -154,12 +180,41 @@ public protocol NamedColumnProtocol: Sendable {
     /// The SQL column expression.
     var sqlName: String { get }
 }
+#if hasFeature(Embedded)
+/// A concrete column name and optional sort order.
+public struct NamedColumn: NamedColumnProtocol, ExpressibleByStringLiteral {
+    public let name: String
+    public let sqlName: String
+
+    public init<Column: NamedColumnProtocol>(_ column: Column) {
+        name = column.name
+        sqlName = column.sqlName
+    }
+
+    public init(stringLiteral value: String) {
+        self.init(value)
+    }
+}
+private func namedColumns(_ columns: [String]) -> [NamedColumn] {
+    columns.map { NamedColumn($0) }
+}
+#else
+public typealias NamedColumn = any NamedColumnProtocol
+private func namedColumns(_ columns: [String]) -> [NamedColumn] {
+    columns
+}
+#endif
 /// A named column with an ordering annotation.
 public struct OrderedColumn: NamedColumnProtocol {
     /// The unquoted column name.
     public let name: String
     /// The ordering applied to the column.
-    public let order: Order = .asc
+    public let order: Order
+
+    public init(name: String, order: Order = .asc) {
+        self.name = name
+        self.order = order
+    }
     /// The SQL column expression.
     public var sqlName: String {
         "[\(name)] \(order.rawValue)"
@@ -240,10 +295,10 @@ public struct UniqueConstraint : Sendable, CustomStringConvertible {
     /// The constraint name.
     public let name: String
     /// Columns included in the unique constraint.
-    public let columns: [NamedColumnProtocol]
+    public let columns: [NamedColumn]
     /// SQL text for the unique constraint.
     public var description: String {
-        "CONSTRAINT [\(name)] UNIQUE(\(columns.map(\.sqlName).joined(separator: ",")))"
+        "CONSTRAINT [\(name)] UNIQUE(\(columns.map { $0.sqlName }.joined(separator: ",")))"
     }
 }
 
@@ -254,19 +309,25 @@ public struct Index : Sendable, CustomStringConvertible, SchemaEntity {
     /// The indexed table name.
     public let table: String
     /// Indexed columns.
-    public let columns: [NamedColumnProtocol]
+    public let columns: [NamedColumn]
     /// Whether the index is unique.
     public let unique: Bool
     /// Creates an index declaration.
-    public init(name: String, table: String, columns: [NamedColumnProtocol], unique: Bool = false) {
+    public init(name: String, table: String, columns: [NamedColumn], unique: Bool = false) {
         self.name = name
         self.table = table
         self.columns = columns
         self.unique = unique
     }
+    #if hasFeature(Embedded)
+    /// Creates an index over column-name values.
+    public init<Column: NamedColumnProtocol>(name: String, table: String, columns: [Column], unique: Bool = false) {
+        self.init(name: name, table: table, columns: columns.map { NamedColumn($0) }, unique: unique)
+    }
+    #endif
     /// SQL text for creating the index.
     public var description: String {
-        "CREATE\(unique ? " UNIQUE" : "") INDEX [\(name)] ON [\(table)](\(columns.map(\.sqlName).joined(separator: ",")))"
+        "CREATE\(unique ? " UNIQUE" : "") INDEX [\(name)] ON [\(table)](\(columns.map { $0.sqlName }.joined(separator: ",")))"
     }
 }
 /// A view declaration.
@@ -276,7 +337,7 @@ public struct View: Sendable, CustomStringConvertible, SchemaEntity {
     /// SQL text that creates the view.
     public let sql: String
     /// Creates a view declaration from SQL fragments.
-    public init(name: String, @QueryBuilder query: () -> SQLQuery) {
+    public init(name: String, @QueryBuilder query: () -> BuiltSQLQuery) {
         self.name = name
         self.sql = query().sql
     }
@@ -292,7 +353,7 @@ public struct Trigger: Sendable, CustomStringConvertible, SchemaEntity {
     /// SQL text that creates the trigger.
     public let sql: String
     /// Creates a trigger declaration from SQL fragments.
-    public init(name: String, @QueryBuilder query: () -> SQLQuery) {
+    public init(name: String, @QueryBuilder query: () -> BuiltSQLQuery) {
         self.name = name
         self.sql = query().sql
     }

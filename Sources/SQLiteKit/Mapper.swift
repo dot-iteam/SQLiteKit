@@ -8,7 +8,7 @@
 /// A mutable value that can receive SQLite column values by index.
 public protocol RowMapper: Sendable {
     /// Assigns a column value to the receiver.
-    mutating func set(value: Sendable?, at index: Int)
+    mutating func set(value: SQLiteValue?, at index: Int)
 }
 /// Describes whether a query should reuse a named prepared statement.
 public enum Precompilation: Sendable {

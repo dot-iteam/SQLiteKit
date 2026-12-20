@@ -13,6 +13,9 @@ let package = Package(
             targets: ["SQLiteKit"]
         ),
     ],
+    traits: [
+        .trait(name: "Embedded", description: "Build SQLiteKit in Embedded Swift mode.")
+    ],
     dependencies: [
             .package(
                 url: "https://github.com/swiftlang/swift-docc-plugin.git",
@@ -22,11 +25,21 @@ let package = Package(
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
         // Targets can depend on other targets in this package and products from dependencies.
-        .systemLibrary(name: "CSQLite"),
+        .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"])]),
+        .systemLibrary(name: "CPlatformPOSIX"),
         .target(
             name: "SQLiteKit",
             dependencies: [
-                .targetItem(name: "CSQLite", condition: .when(platforms: [.linux]))
+                .targetItem(name: "CSQLite", condition: .when(platforms: [.linux])),
+                .targetItem(name: "CPlatformPOSIX", condition: .when(platforms: [.linux], traits: ["Embedded"]))
+            ],
+            swiftSettings: [
+                .enableExperimentalFeature("Embedded", .when(traits: ["Embedded"]))
+            ],
+            linkerSettings: [
+                .linkedLibrary("sqlite3", .when(traits: ["Embedded"])),
+                .linkedLibrary("swiftUnicodeDataTables", .when(traits: ["Embedded"])),
+                .linkedLibrary("m", .when(platforms: [.linux], traits: ["Embedded"]))
             ]
         ),
         .testTarget(
