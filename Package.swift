@@ -3,6 +3,16 @@
 
 import PackageDescription
 
+// The DocC plugin checkout contains symbolic links, which require additional
+// privileges on Windows. It is only needed for generating documentation.
+#if os(Windows)
+let documentationDependencies: [Package.Dependency] = []
+#else
+let documentationDependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/swiftlang/swift-docc-plugin.git", from: "1.5.0")
+]
+#endif
+
 let package = Package(
     name: "SQLiteKit",
     platforms: [.macOS(.v14), .iOS(.v17), .tvOS(.v17), .watchOS(.v10), .visionOS(.v1)],
@@ -16,21 +26,16 @@ let package = Package(
     traits: [
         .trait(name: "Embedded", description: "Build SQLiteKit in Embedded Swift mode.")
     ],
-    dependencies: [
-            .package(
-                url: "https://github.com/swiftlang/swift-docc-plugin.git",
-                from: "1.5.0"
-            )
-    ],
+    dependencies: documentationDependencies,
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
         // Targets can depend on other targets in this package and products from dependencies.
-        .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"])]),
+        .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
         .systemLibrary(name: "CPlatformPOSIX"),
         .target(
             name: "SQLiteKit",
             dependencies: [
-                .targetItem(name: "CSQLite", condition: .when(platforms: [.linux])),
+                .targetItem(name: "CSQLite", condition: .when(platforms: [.linux, .windows])),
                 .targetItem(name: "CPlatformPOSIX", condition: .when(platforms: [.linux], traits: ["Embedded"]))
             ],
             swiftSettings: [

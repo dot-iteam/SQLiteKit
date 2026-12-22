@@ -39,6 +39,54 @@ await database.close()
 ```
 
 
+## Windows
+
+SQLiteKit supports full Swift on Windows through the `CSQLite` system library.
+Install Swift and the Visual Studio C++ build tools, along with SQLite for your
+target architecture. From the [SQLite download page](https://www.sqlite.org/download.html),
+download the Windows DLL archive and the matching amalgamation archive for
+`sqlite3.h`.
+
+Place `sqlite3.dll`, `sqlite3.def`, and `sqlite3.h` in the same directory. From
+an x64 Visual Studio Developer PowerShell, generate the import library:
+
+```powershell
+$sqliteDir = "$env:USERPROFILE\Downloads\sqlite"
+lib.exe /nologo "/def:$sqliteDir\sqlite3.def" /machine:x64 "/out:$sqliteDir\sqlite3.lib"
+```
+
+For ARM64, use the matching DLL and `/machine:ARM64` instead.
+
+Create a file named `sqlite3.pc` in that directory, using the installed SQLite
+version:
+
+```pkgconfig
+prefix=${pcfiledir}
+libdir=${prefix}
+includedir=${prefix}
+
+Name: SQLite
+Description: SQLite database engine
+Version: 3.55.0
+Libs: -L"${libdir}" -lsqlite3
+Cflags: -I"${includedir}"
+```
+
+Make the DLL available on `PATH` or beside the consuming executable, and make
+the pkg-config file discoverable by SwiftPM:
+
+```powershell
+$env:Path = "$sqliteDir;$env:Path"
+$env:PKG_CONFIG_PATH = $sqliteDir
+swift build --build-system native
+swift test --build-system native
+```
+
+With Swift 6.4.2 on Windows, the native build system is needed because the
+default SwiftBuild compilation fails to locate the MSVC and Windows SDK
+headers. The DocC plugin dependency is omitted on Windows to avoid checkout
+failures caused by symbolic links.
+
 ## Embedded Swift
 
 SQLiteKit supports Embedded Swift as an opt-in SwiftPM trait. Use a toolchain
